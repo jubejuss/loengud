@@ -262,6 +262,47 @@ def cmd_subs(args) -> int:
     return 0
 
 
+def cmd_yt_test(args) -> int:
+    """Laeb API kaudu üles 5-sekundilise testvideo ja kontrollib, kas see jääb soovitud privaatsusega."""
+    import tempfile
+    import time
+    from .youtube import get_service, upload_video
+    cfg = load_config(args.config_path)
+    svc = get_service(cfg.youtube, interactive=True)
+    if args.kustuta:
+        svc.videos().delete(id=args.kustuta).execute()
+        print(f"Testvideo {args.kustuta} kustutatud.")
+        return 0
+    with tempfile.TemporaryDirectory() as td:
+        mp4 = Path(td) / "loengud-api-test.mp4"
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=5:size=640x360:rate=25",
+                        "-f", "lavfi", "-i", "sine=frequency=440:duration=5", "-shortest",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(mp4)], check=True)
+        vid = upload_video(svc, mp4, "loengud API test (kustuta)", "Automaatne test: kas API kaudu laaditud video jääb "
+                           f"'{cfg.youtube.privacy}'-ks.", cfg.youtube)
+    print(f"Üles laaditud: https://youtu.be/{vid}  (soovitud: {cfg.youtube.privacy})")
+    print("Ootan, kuni YouTube video töötleb (kuni 5 min)…")
+    st = {}
+    for _ in range(30):
+        items = svc.videos().list(part="status", id=vid).execute().get("items", [])
+        st = items[0]["status"] if items else {}
+        if st.get("uploadStatus") in ("processed", "rejected", "failed"):
+            break
+        time.sleep(10)
+    priv = st.get("privacyStatus")
+    print(f"  uploadStatus={st.get('uploadStatus')} privacyStatus={priv}"
+          + (f" rejectionReason={st['rejectionReason']}" if st.get("rejectionReason") else "")
+          + (f" failureReason={st['failureReason']}" if st.get("failureReason") else ""))
+    if priv == cfg.youtube.privacy and st.get("uploadStatus") == "processed":
+        print("✓ TÖÖTAB: API üleslaadimine jääb õige privaatsusega. Võid seadistuses panna youtube.upload_mode: api")
+        rc = 0
+    else:
+        print("✗ Privaatsus ei klapi või töötlus pole lõppenud – ära veel api-režiimile lülitu.")
+        rc = 1
+    print(f"Testvideo kustutamiseks: loengud yt-test --kustuta {vid}")
+    return rc
+
+
 def cmd_doctor(args) -> int:
     ok = True
 
@@ -379,6 +420,10 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--from", dest="from_stage", required=True,
                    help="viimane LÕPETATUD etapp: matched|transcribed|committed|uploaded|captioned")
     s.set_defaults(fn=cmd_retry)
+
+    s = sub.add_parser("yt-test", help="testi, kas API kaudu üles laaditud video jääb unlisted'iks")
+    s.add_argument("--kustuta", metavar="VIDEO_ID", help="kustuta varem loodud testvideo")
+    s.set_defaults(fn=cmd_yt_test)
 
     s = sub.add_parser("subs", help="teisenda olemasolev result.json → SRT/VTT/MD")
     s.add_argument("result_json")
